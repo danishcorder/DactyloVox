@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DactyloVox: hands in, voice out</title>
+<meta name="description" content="Real-time hand-gesture to speech for people with hearing and speech disabilities. Few-shot learning, Groq-powered AI, English and Urdu.">
+<meta name="theme-color" content="#070b16">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23101830'/%3E%3Cpath d='M20 44V26m8 18V16m8 28V18m8 26V24M16 36l-2-6' stroke='%234fd1ff' stroke-width='5' stroke-linecap='round' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/rooms.css">
+</head><body data-mode="boot">
+<script>document.body.dataset.mode=/[?&]solo=1/.test(location.search)?"solo":"boot";setTimeout(function(){if(document.body.dataset.mode==="boot")document.body.dataset.mode="solo"},5000)</script>
+<div class="aurora" aria-hidden="true"></div>
+<div id="solo">
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 64 64" width="42" height="42" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4fd1ff"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="#101830"/><path d="M20 46V27m8 19V16m8 30V18m8 28V25M15 37l-2-7" stroke="url(#g)" stroke-width="5" stroke-linecap="round" fill="none"/></svg>
+    <div><h1>Dactylo<b>Vox</b></h1><p>Hands in. Voice out.</p></div>
+  </div>
+  <div class="chips">
+    <button type="button" id="roomsBtn" class="roomsbtn" data-i18n="talk_two"></button>
+    <span class="chip" id="llmChip">AI: checking…</span>
+    <span class="chip ok">On-device vision · video never leaves your phone</span>
+    <span class="chip" id="fps">– ms</span>
+    <button id="bigText" class="icon" aria-label="Toggle larger text" title="Larger text">A+</button>
+  </div>
+</header>
+
+<main>
+<section class="left">
+  <div class="stage" id="stage">
+    <video id="v" playsinline muted></video><canvas id="c" width="640" height="480"></canvas>
+    <div id="overlay">
+      <h2>Give every hand a voice</h2>
+      <p>Show a sign. DactyloVox recognises it in real time, builds a natural sentence with AI, and speaks it in English or Urdu.</p>
+      <div class="row center"><button id="start" class="go big">Start camera</button><button id="demo" class="sec big">Try demo (no camera)</button></div>
+    </div>
+    <div id="count" hidden></div>
+    <div id="badge"><div class="ring" id="ring"></div><div><b id="bLabel">–</b><small id="bSrc">no hand</small></div></div>
+    <div id="demoTag" hidden>SIMULATED DEMO</div>
+    <button id="endDemo" class="enddemo" hidden aria-label="End demo (Esc)">&#x2715; End demo</button>
+    <svg id="guide" viewBox="0 0 100 75" aria-hidden="true" preserveAspectRatio="none"><rect x="14" y="8" width="72" height="59" rx="10"/><path d="M14 22V8h14M72 8h14v14M86 53v14H72M28 67H14V53"/></svg>
+    <div id="holdRing" aria-hidden="true"><svg viewBox="0 0 100 100"><circle class="trk" cx="50" cy="50" r="42"/><circle class="val" id="hrVal" cx="50" cy="50" r="42" pathLength="100"/></svg><b id="hrLabel"></b></div>
+  </div>
+  <p id="status" role="status">Click Start camera and allow access, or try the demo.</p>
+  <div class="card">
+    <h2>Vocabulary <small>tap a card to say it · works without a camera</small></h2>
+    <div id="vocab" class="grid"></div>
+  </div>
+</section>
+
+<section class="right">
+  <nav class="tabs" role="tablist" aria-label="Modes">
+    <button role="tab" data-tab="converse" class="on">Converse</button>
+    <button role="tab" data-tab="practice">Practice</button>
+    <button role="tab" data-tab="teach">Teach</button>
+    <button role="tab" data-tab="coach">AI Coach</button>
+  </nav>
+
+  <div class="pane" id="tab-converse">
+    <div class="card cap"><h2>They said <span id="micState"></span></h2>
+      <div id="caption" aria-live="polite">Tap the microphone so the other person can talk, and their words appear here as live captions.</div>
+      <div class="row"><button id="mic" class="sec">🎤 Listen</button><div id="suggest" class="row"></div></div>
+    </div>
+    <div class="card"><h2>Conversation</h2><div id="log" aria-live="polite"><p class="empty">Your signs and their words will appear here.</p></div></div>
+    <div class="card say">
+      <h2>You are saying</h2>
+      <div id="words" class="words" aria-live="polite"><span class="empty">Hold a sign for half a second…</span></div>
+      <div class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="row">
+        <button id="send" class="go">Speak</button><button id="undo" class="sec">Undo</button><button id="clear" class="sec">Clear</button>
+      </div>
+      <div class="row opts">
+        <select id="lang" aria-label="Language"><option value="en">English</option><option value="ur">اردو Urdu</option></select>
+        <label><input type="checkbox" id="polish" checked> AI sentence</label>
+        <label><input type="checkbox" id="auto" checked> auto-speak after pause</label>
+        <label><input type="checkbox" id="neural" checked> neural voice</label>
+      </div>
+    </div>
+  </div>
+
+  <div class="pane" id="tab-practice" hidden>
+    <div class="card"><h2>Sign trainer</h2>
+      <div class="practice"><canvas id="pc" width="260" height="260"></canvas>
+        <div><div class="mut">Make this sign</div><div id="pTarget" class="target">–</div>
+          <div class="bar"><i id="pBar"></i></div>
+          <div class="stats"><span>Score <b id="pScore">0</b></span><span>Streak <b id="pStreak">0</b></span><span>Best <b id="pBest">0</b></span></div>
+          <button id="pSkip" class="sec">Skip</button></div></div>
+      <p class="hint">Copy the glowing hand and hold it steady. Great for learning signs, or for checking that your own signs are distinct.</p></div>
+  </div>
+
+  <div class="pane" id="tab-teach" hidden>
+    <div class="card"><h2>Teach a new sign (few-shot)</h2>
+      <div class="row"><input type="text" id="label" maxlength="40" placeholder="Word or phrase, e.g. Bathroom"><button id="teach" class="go">Record 30 samples</button></div>
+      <div class="bar"><i id="tBar"></i></div>
+      <p class="hint">Press record, get ready during the 3-2-1, then hold the sign and rotate it slightly. Your signs are saved in this browser and count more than the built-in ones.</p>
+      <div id="mine"></div>
+      <div class="row"><button id="exp" class="sec">Export</button><button id="imp" class="sec">Import</button><button id="reset" class="sec">Reset mine</button><input type="file" id="file" accept="application/json" hidden></div>
+    </div>
+  </div>
+
+  <div class="pane" id="tab-coach" hidden>
+    <div class="card"><h2>AI Coach <small>powered by Groq</small></h2>
+      <div id="chat"></div>
+      <div class="row q"><button class="sec qb">Which phrases should I teach first?</button><button class="sec qb">Give me a 5-minute practice plan</button><button class="sec qb">How do I make my signs clearer?</button></div>
+      <div class="row"><input type="text" id="msg" placeholder="Ask anything about signs, practice or accessibility"><button id="ask" class="go">Ask</button></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>Built for inclusion · Vision runs in your browser (MediaPipe) · Language by Groq · Not a medical device. Always keep a human fallback for emergencies.</footer>
+</div><!-- /#solo -->
+<button id="sos" aria-label="Emergency: say I need help">SOS</button>
+<div id="sosView" hidden role="alert"><div><h1>I CANNOT SPEAK.<br>I NEED HELP.</h1><p>Please call for assistance.</p><small>tap to close</small></div></div>
+<div id="flash" class="edgeflash" aria-hidden="true"></div>
+
+<!-- ============ landing: choose how you talk ============ -->
+<div id="landing" class="screen" hidden>
+  <div class="lwrap">
+    <div class="lbrand"><span class="logo" data-icon="logo"></span><h1>Dactylo<b>Vox</b></h1></div>
+    <p class="tagline" data-i18n="tagline"></p>
+    <h2 id="landTitle" data-i18n="land_title"></h2>
+    <div class="rolecards">
+      <button type="button" id="pickSigner" class="rolecard signer"><span class="pict" data-icon="hand"></span><b data-i18n="role_signer_big"></b><small data-i18n="role_signer_sub"></small></button>
+      <button type="button" id="pickHearing" class="rolecard hearing"><span class="pict" data-icon="speech"></span><b data-i18n="role_hearing_big"></b><small data-i18n="role_hearing_sub"></small></button>
+    </div>
+    <button type="button" id="resumeBtn" class="sec big" hidden></button>
+    <form id="joinForm" class="joinrow" autocomplete="off">
+      <label for="joinCode" data-i18n="have_code"></label>
+      <input id="joinCode" type="text" maxlength="6" autocapitalize="characters" spellcheck="false" inputmode="text" dir="ltr">
+      <button type="submit" class="go" data-i18n="join"></button>
+    </form>
+    <p id="landErr" class="err" role="alert"></p>
+    <div class="lfoot">
+      <div class="seg" role="group" aria-label="Language"><button type="button" id="uiEn" data-l="en">English</button><button type="button" id="uiUr" data-l="ur" lang="ur">اردو</button></div>
+      <button type="button" id="soloBtn" class="linkbtn" data-i18n="use_alone"></button>
+    </div>
+    <p class="privacy" data-i18n="privacy"></p>
+  </div>
+</div>
+
+<!-- ============ joiner welcome (one screen) ============ -->
+<div id="welcome" class="screen" hidden>
+  <div class="lwrap center">
+    <p class="lead" data-i18n="welcome_joining"></p>
+    <div id="wRole" class="rolebadge"><span class="pict" id="wIcon"></span><b id="wName"></b></div>
+    <p id="wText" class="lead2"></p>
+    <button type="button" id="wStart" class="primary big" data-i18n="welcome_start"></button>
+    <p class="privacy" data-i18n="privacy"></p>
+  </div>
+</div>
+
+<!-- ============ SIGNER (deaf) interface: visual first ============ -->
+<div id="signer" class="rapp" data-role="signer" hidden>
+  <header class="rbar">
+    <div class="stat" id="sConn"><span class="ico" data-icon="wifi"></span><span id="sConnTxt"></span></div>
+    <div class="stat" id="sPeer"><span class="ico" data-icon="speech"></span><span id="sPeerTxt"></span></div>
+    <span class="grow"></span>
+    <button type="button" id="sTourBtn" class="rb" data-i18n-aria="help"><span data-icon="help"></span></button>
+    <button type="button" id="sMenuBtn" class="rb" data-i18n-aria="menu"><span data-icon="sliders"></span></button>
+  </header>
+  <div id="sBanner" class="banner" role="alert" hidden><span class="ico"></span><b></b></div>
+  <div id="sSos" class="sosstate" role="status" hidden><span class="ico"></span><div><b></b><small></small></div><button type="button" id="sSosOk" class="sec" data-i18n="ok"></button></div>
+  <main class="rmain">
+    <section class="conv" aria-label="Conversation" data-i18n-aria="conversation">
+      <div id="sLog" class="log" role="log" aria-live="polite" aria-relevant="additions" tabindex="0"></div>
+      <button type="button" id="sJump" class="jump" hidden><span data-icon="down"></span><span data-i18n="new_msg"></span></button>
+      <div id="sLive" class="livecap" hidden><span class="ico" data-icon="speech"></span><p id="sLiveTxt" dir="auto"></p></div>
+      <div id="sReplies" class="replies" role="group" data-i18n-aria="replies"></div>
+    </section>
+    <section class="camcol" aria-label="Camera" data-i18n-aria="camera">
+      <div id="sStageSlot"></div>
+      <div id="sHint" class="hintline" role="status"><span class="ico"></span><span class="t"></span></div>
+    </section>
+    <section class="dock">
+      <div id="sDraft" class="draft" aria-live="polite"></div>
+      <div class="dockrow">
+        <button type="button" id="sDone" class="primary big" disabled><span data-icon="check"></span><span data-i18n="done"></span></button>
+        <button type="button" id="sVocabBtn" class="alt big"><span data-icon="book"></span><span data-i18n="signs"></span></button>
+        <button type="button" id="sSosBtn" class="sosbtn"><span data-icon="alert"></span><b>SOS</b></button>
+      </div>
+      <div id="sQuick" class="quick" role="group" data-i18n-aria="quick"></div>
+    </section>
+  </main>
+</div>
+
+<!-- ============ HEARING interface: simple, no camera ============ -->
+<div id="hearing" class="rapp" data-role="hearing" hidden>
+  <header class="rbar">
+    <div class="stat" id="hConn"><span class="ico" data-icon="wifi"></span><span id="hConnTxt"></span></div>
+    <div class="stat" id="hPeer"><span class="ico" data-icon="hand"></span><span id="hPeerTxt"></span></div>
+    <span class="grow"></span>
+    <button type="button" id="hTourBtn" class="rb" data-i18n-aria="help"><span data-icon="help"></span></button>
+    <button type="button" id="hMenuBtn" class="rb" data-i18n-aria="menu"><span data-icon="sliders"></span></button>
+  </header>
+  <div id="hCoach" class="coach" hidden>
+    <b data-i18n="coach_title"></b>
+    <ul><li data-i18n="coach_1"></li><li data-i18n="coach_2"></li><li data-i18n="coach_3"></li><li data-i18n="coach_4"></li><li data-i18n="coach_5"></li></ul>
+    <button type="button" id="hCoachOk" class="sec" data-i18n="got_it"></button>
+  </div>
+  <main class="rmain h">
+    <section class="conv" aria-label="Conversation" data-i18n-aria="conversation">
+      <div id="hLog" class="log" role="log" aria-live="polite" aria-relevant="additions" tabindex="0"></div>
+      <button type="button" id="hJump" class="jump" hidden><span data-icon="down"></span><span data-i18n="new_msg"></span></button>
+      <div id="hSigning" class="signing" role="status" hidden><span class="ico" data-icon="hand"></span><div><b data-i18n="they_signing"></b><div id="hSignWords" class="signwords"></div></div></div>
+    </section>
+    <section class="hdock">
+      <div id="hHeard" class="heard" hidden>
+        <label for="hHeardText" data-i18n="i_heard"></label>
+        <textarea id="hHeardText" rows="2" maxlength="400"></textarea>
+        <div class="row"><button type="button" id="hHeardSend" class="primary"><span data-icon="send"></span><span data-i18n="send"></span></button><button type="button" id="hHeardEdit" class="alt"><span data-icon="edit"></span><span data-i18n="edit"></span></button><button type="button" id="hHeardCancel" class="alt"><span data-icon="x"></span><span data-i18n="cancel"></span></button></div>
+      </div>
+      <p id="hInterim" class="interim" hidden dir="auto"></p>
+      <button type="button" id="hMic" class="mic" aria-pressed="false"><span class="ico" data-icon="mic"></span><span id="hMicTxt"></span></button>
+      <form id="hForm" class="typerow" autocomplete="off">
+        <label for="hText" class="sr" data-i18n="type_here"></label>
+        <input id="hText" type="text" maxlength="400" data-i18n-ph="type_here" dir="auto">
+        <button type="submit" id="hSend" class="primary" data-i18n-aria="send"><span data-icon="send"></span></button>
+      </form>
+      <div class="seg" role="group" data-i18n-aria="language"><button type="button" id="hEn" data-l="en">English</button><button type="button" id="hUr" data-l="ur" lang="ur">اردو</button></div>
+    </section>
+  </main>
+  <div id="hSosView" class="sosalert" role="alertdialog" aria-labelledby="hSosTitle" hidden>
+    <div><span class="pict" data-icon="alert"></span><h1 id="hSosTitle" data-i18n="sos_title"></h1><p id="hSosText"></p>
+    <button type="button" id="hHelping" class="primary big" data-i18n="im_helping"></button></div>
+  </div>
+</div>
+
+<!-- ============ sheets (dialogs) ============ -->
+<div id="sheets">
+  <div class="sheet" id="shPreview" role="dialog" aria-modal="true" aria-labelledby="pvTitle" hidden><div class="panel">
+    <h2 id="pvTitle" data-i18n="preview_title"></h2>
+    <p id="pvWords" class="pvwords"></p>
+    <p id="pvText" class="pvtext" dir="auto" aria-live="polite"></p>
+    <label for="pvEdit" class="sr" data-i18n="edit"></label><textarea id="pvEdit" rows="3" maxlength="400" hidden dir="auto"></textarea>
+    <div class="row"><button type="button" id="pvSend" class="primary big"><span data-icon="send"></span><span data-i18n="send"></span></button><button type="button" id="pvEditBtn" class="alt big"><span data-icon="edit"></span><span data-i18n="edit"></span></button><button type="button" id="pvCancel" class="alt big"><span data-icon="x"></span><span data-i18n="cancel"></span></button></div>
+  </div></div>
+
+  <div class="sheet" id="shFix" role="dialog" aria-modal="true" aria-labelledby="fxTitle" hidden><div class="panel">
+    <h2 id="fxTitle" data-i18n="fix_title"></h2>
+    <div id="fxGrid" class="vgrid"></div>
+    <div class="row"><button type="button" id="fxRemove" class="alt big"><span data-icon="trash"></span><span data-i18n="remove_word"></span></button><button type="button" class="alt big" data-close><span data-icon="x"></span><span data-i18n="close"></span></button></div>
+  </div></div>
+
+  <div class="sheet" id="shVocab" role="dialog" aria-modal="true" aria-labelledby="vcTitle" hidden><div class="panel">
+    <h2 id="vcTitle" data-i18n="signs_title"></h2>
+    <div id="vcGrid" class="vgrid"></div>
+    <div class="row"><button type="button" class="alt big" data-close><span data-icon="x"></span><span data-i18n="close"></span></button></div>
+  </div></div>
+
+  <div class="sheet" id="shShare" role="dialog" aria-modal="true" aria-labelledby="shTitle" hidden><div class="panel center">
+    <h2 id="shTitle" data-i18n="share_title"></h2>
+    <div id="qrBox" class="qrbox" aria-hidden="true"></div>
+    <p class="codeline"><span data-i18n="code_label"></span> <b id="shareCode" dir="ltr"></b></p>
+    <label for="shareLink" class="sr" data-i18n="link_label"></label><input id="shareLink" type="text" readonly dir="ltr">
+    <div class="row center"><button type="button" id="shCopy" class="alt"><span data-icon="copy"></span><span data-i18n="copy_link"></span></button><button type="button" id="shShareBtn" class="alt"><span data-icon="share"></span><span data-i18n="share"></span></button></div>
+    <p id="shWait" class="mut" data-i18n="waiting_peer"></p>
+    <p class="privacy" data-i18n="privacy"></p>
+    <button type="button" id="shDone" class="primary big" data-i18n="continue"></button>
+  </div></div>
+
+  <div class="sheet" id="shMenu" role="dialog" aria-modal="true" aria-labelledby="mnTitle" hidden><div class="panel">
+    <h2 id="mnTitle" data-i18n="menu"></h2>
+    <div class="mrow"><span data-i18n="language"></span><div class="seg" role="group" data-i18n-aria="language"><button type="button" id="mEn" data-l="en">English</button><button type="button" id="mUr" data-l="ur" lang="ur">اردو</button></div></div>
+    <div class="mrow only-signer"><label for="mPlain" data-i18n="plain_mode"></label><input type="checkbox" id="mPlain"></div>
+    <div class="mrow only-signer"><label for="mCap" data-i18n="caption_size"></label><input type="range" id="mCap" min="24" max="56" step="2"></div>
+    <div class="mrow only-signer"><label for="mLabel" data-i18n="teach_sign"></label><input id="mLabel" type="text" maxlength="40"><button type="button" id="mTeach" class="alt" data-i18n="teach_go"></button></div>
+    <div class="mrow only-hearing"><label for="mSpeak" data-i18n="speak_incoming"></label><input type="checkbox" id="mSpeak"></div>
+    <div class="mrow only-hearing"><label for="mSize" data-i18n="text_size"></label><input type="range" id="mSize" min="18" max="44" step="2"></div>
+    <div class="row"><button type="button" id="mInvite" class="alt"><span data-icon="qr"></span><span data-i18n="invite"></span></button><button type="button" id="mTour" class="alt"><span data-icon="help"></span><span data-i18n="show_tour"></span></button><a id="mFeedback" class="alt linkbtn" href="#" target="_blank" rel="noopener"><span data-icon="chat"></span><span data-i18n="feedback"></span></a></div>
+    <p class="privacy" data-i18n="privacy"></p>
+    <div class="row"><button type="button" id="mDelete" class="danger"><span data-icon="trash"></span><span data-i18n="delete_now"></span></button><button type="button" id="mLeave" class="alt"><span data-icon="out"></span><span data-i18n="leave"></span></button><button type="button" class="alt" data-close><span data-icon="x"></span><span data-i18n="close"></span></button></div>
+  </div></div>
+
+  <div class="sheet" id="shConfirm" role="alertdialog" aria-modal="true" aria-labelledby="cfText" hidden><div class="panel center">
+    <p id="cfText" class="lead2"></p>
+    <div class="row center"><button type="button" id="cfYes" class="danger big"></button><button type="button" id="cfNo" class="alt big" data-i18n="cancel"></button></div>
+  </div></div>
+</div>
+
+<!-- ============ 3-step visual tour ============ -->
+<div id="tour" class="tour" role="dialog" aria-modal="true" aria-labelledby="tourText" hidden>
+  <div class="tourbox">
+    <div id="tourPic" class="tourpic" aria-hidden="true"></div>
+    <p id="tourText" class="tourtext" aria-live="polite"></p>
+    <div id="tourDots" class="dots" aria-hidden="true"></div>
+    <div class="row center"><button type="button" id="tourBack" class="alt" data-i18n="back"></button><button type="button" id="tourNext" class="primary big"></button><button type="button" id="tourSkip" class="linkbtn" data-i18n="skip"></button></div>
+  </div>
+</div>
+
+<div id="toast" role="status"></div>
+<script type="module" src="/app.js"></script>
+</body></html>

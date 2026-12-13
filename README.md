@@ -1,0 +1,115 @@
+# DactyloVox: hands in, voice out
+
+Real-time hand-sign to speech for people with hearing and speech disabilities. Two-way: signs become a natural spoken sentence, and the other person's speech becomes live captions with one-tap smart replies. English and Urdu.
+
+## New: two people, two phones
+A Deaf (signing) person and a hearing person talk through **their own phones**, each with an interface built for them.
+- **Signer screen (visual first):** huge live captions, a hand-framing guide with distance and light hints, a big hold-to-confirm ring, a **sentence preview with Edit / Send / Cancel** before anything is sent, "Wrong? Tap to fix" on every recognised word, quick pictogram buttons (Yes, No, Wait, Repeat, Slower, Write it, I am Deaf), animated hand pictograms for every sign, visual + vibration alerts (never sound only, max 2 flashes per second, steady banner under reduced motion), simple-words mode and Urdu (RTL).
+- **Hearing screen (no camera):** huge microphone button, a text box, "I heard: ..." with Edit before sending, "They are signing..." with the live words, incoming sentences shown big and spoken (English/Urdu), a one-time coaching card, text-size slider.
+- **Shared safety:** SOS goes full-screen on the other phone with vibration and a loud tone until they tap "I am helping", then the signer sees "Help is coming". Sent / Delivered / Seen receipts.
+- **Join in two taps:** the creator shows a QR code / link (`/?room=ABC123`); the joiner automatically gets the opposite role.
+- If `DATABASE_URL` is missing or the database is down, the room UI is hidden and the single-device app works exactly as before.
+
+## What makes it different
+- **Few-shot learning:** teach any sign in ~10 seconds (3-2-1 countdown, 30 samples). Personal signs, regional variants and limited motor control all work. Signs live in the user's own browser; export/import to share.
+- **Groq-fast AI sentence builder:** `Water, Please` becomes "Could I have some water, please?", and it replies in context to what the other person just said.
+- **Two-way conversation:** live captions (browser speech recognition, with Groq Whisper fallback), plus 3 AI-suggested one-tap replies.
+- **Urdu + English** speech and text, neural voices with automatic browser-voice fallback.
+- **SOS button:** one tap speaks an emergency message and flashes the screen.
+- **Practice mode:** gamified sign trainer (score, streak). **AI Coach:** what to teach first, practice plans.
+- **Private by design:** hand tracking (MediaPipe) runs on-device. No video is ever uploaded; only short text goes to the API.
+- **Never dies on stage:** no key, no internet to the LLM, or a renamed model, and it falls back to rules. A **demo mode** (no camera) and tap-to-say vocabulary cards work even if the camera or Wi-Fi misbehaves.
+
+## Architecture
+```mermaid
+flowchart LR
+  Cam[Webcam] --> MP[MediaPipe hand landmarks, on-device]
+  MP --> F[63-d features: wrist-centred, palm-scaled, roll-normalised]
+  F --> K[k-NN few-shot classifier + rule fallback]
+  K --> H[hold-to-confirm 0.4 s]
+  H --> W[words]
+  W --> API[/api/polish - Groq/]
+  API --> TTS[neural or browser voice]
+  Mic[Their voice] --> SR[Web Speech or /api/transcribe - Groq Whisper] --> Cap[live captions]
+  Cap --> Sug[/api/suggest - Groq/] --> TTS
+```
+
+## Deploy on Vercel (5 minutes)
+1. Push this folder to a GitHub repo (`.env` is git-ignored, never commit your key).
+2. On vercel.com choose **Add New, Project**, import the repo. Framework preset: **Other**. No build command.
+3. **Storage, Neon** (optional but needed for rooms): in the Vercel dashboard open **Storage / Marketplace, add Neon Postgres** and connect it to the project. Vercel injects `DATABASE_URL` for you; check that it is the **pooled** string (host contains `-pooler`). Otherwise copy the *pooled* connection string from the Neon dashboard.
+4. **Settings, Environment Variables**: add `GROQ_API_KEY` (from console.groq.com/keys), `CRON_SECRET` (any long random string; protects the daily cleanup), and optionally `FEEDBACK_URL`, `GROQ_MODEL`, `GROQ_MODEL_SMART`.
+5. **Create the tables once** from your machine: `pip install -r requirements.txt`, put the same `DATABASE_URL` in `.env`, then run `python -m tools.setup_db` (applies `migrations/*.sql`, safe to run again).
+6. Deploy. Camera and mic need HTTPS, which Vercel provides.
+
+CLI alternative: `npm i -g vercel && vercel --prod`, then `vercel env add GROQ_API_KEY`.
+
+Notes: Vercel serves `public/` from its CDN and runs `app.py` (FastAPI) as the API. `vercel.json` registers a daily cron (`/api/cron/cleanup`) that deletes expired rooms. Taught signs are stored client-side in the browser; only room text goes to Neon. The neural voice (edge-tts) is best-effort on serverless; the app falls back to the browser voice by itself. If your key was ever pasted in a chat or screenshot, rotate it.
+
+## Environment variables
+| Variable | Needed for | Notes |
+|---|---|---|
+| `GROQ_API_KEY` | AI sentences, smart replies, coach, Whisper fallback | app still works without it (rule-based fallbacks) |
+| `DATABASE_URL` | rooms (two phones) | **Neon pooled** connection string. Missing/unreachable: room UI hidden |
+| `CRON_SECRET` | daily cleanup cron | Vercel sends it as `Authorization: Bearer ...`; without it the endpoint is disabled |
+| `FEEDBACK_URL` | "Feedback from Deaf users" link | `mailto:` or `https:`; set a real address before launch |
+| `ROOMS_CREATE_PER_MIN` `ROOMS_POLL_PER_MIN` `ROOMS_MSG_PER_MIN` `ROOMS_LIVE_PER_MIN` | tuning | defaults 10 / 120 / 60 / 240 |
+| `DEV_MEMORY_ROOMS=1` | local testing without a database | in-memory, one process, ignored on Vercel |
+
+## Run locally
+    python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+    pip install -r requirements.txt
+    cp .env.example .env     # add GROQ_API_KEY
+    uvicorn app:app --reload
+    # open http://localhost:8000
+
+### Test two devices locally
+**Without a database (fastest):** `DEV_MEMORY_ROOMS=1 uvicorn app:app --reload` (Windows PowerShell: `$env:DEV_MEMORY_ROOMS=1; uvicorn app:app --reload`). Open `http://localhost:8000` in window 1 and click **I use signs**; copy the link from the invite sheet into a second window (use a private window so it has its own storage) and it joins as the hearing person. No camera? On the signer window press **Try demo (no camera)** or open the **Signs** list and tap words.
+
+**With Neon:** put the pooled `DATABASE_URL` in `.env`, run `python -m tools.setup_db` once, then `uvicorn app:app --reload` and do the same. Use a Neon *branch* for development.
+
+**Two phones on the deployed site:** see the demo script below. Phones need HTTPS for camera and microphone (Vercel provides it). On a laptop you can also use `localhost`.
+
+## Tests (`pip install -r requirements-dev.txt && pytest -q`)
+- Original: API fallbacks, mocked Groq paths, model-fallback retry, rate limiting, validation, seed-model accuracy, JS/Python feature parity.
+- **Rooms** (`tests/test_rooms.py`, in-memory fake repo): role assignment both ways, room full, token required (room code alone cannot post or read), role taken from the token not the body, idempotent `client_id`, poll cursor, receipts, live captions, validation, expiry + cleanup + cron secret, separate rate-limit buckets, DB-down behaviour, pooler-safe connection settings, and that text is never rendered as HTML.
+- **Real Postgres (optional):** `TEST_DATABASE_URL=postgresql://... pytest tests/test_rooms.py` runs the very same tests against `PgRepo` (use a Neon branch; it cleans up the rooms it creates).
+- **jsdom smoke test** (`cd tests/smoke && npm install && npm test`, also run by pytest when installed): boots a dev server and drives a signer window, a hearing window and a solo window: create room, join, signer message appears on the hearing side (and is spoken), hearing caption appears on the signer side, SOS flow, receipts, Urdu/RTL, delete conversation, and the End demo button (twice-start, Esc, camera start).
+
+## Pre-trained starter model
+`public/seed.json` holds 840 synthetic samples (14 signs x 60): Hello, Yes, Good, I, Peace, Please, I love you, Water, Help, No, Thank you, Call me, Doctor, Food. They come from a parametric 21-point hand model (finger curl, splay, thumb pose, roll/tilt, mirroring, noise).
+
+    python -m tools.synth seed    # regenerate
+    python -m tools.synth eval    # held-out accuracy and noise sweep
+
+Held-out **synthetic** accuracy is about 99%. This is not a real-camera number: real hands differ, so re-teach any sign that misfires (your samples outweigh the seed). Measure real accuracy before quoting one.
+
+## Two-phone demo script (3 minutes)
+1. Phone A (signer): open the site, tap the **hand** card (**I use signs**). Tap **Start camera**. An invite sheet shows a QR code.
+2. Phone B (hearing): scan the QR code. It shows a one-screen welcome ("You hear and speak"), tap **Start**. Both phones show Connected and the other person online.
+3. Phone A: sign *Hello*, *I*, *Water*. Phone B shows "They are signing..." with the live words. Tap **Done**, check the sentence, **Send**. Phone B shows it big and speaks it.
+4. Phone B: tap the big microphone and say "Do you need water?". Phone A shows the words live, then the caption with a flash, a banner and a vibration, plus 3 smart replies. Tap one.
+5. Phone A: tap **SOS**. Phone B goes full-screen red with a tone and vibration; tap **I am helping**. Phone A shows "Help is coming".
+6. Menu on either phone: **Delete this conversation now**. Both phones return to the start screen.
+
+## 3-minute demo script (single device)
+1. (20 s) Problem: ~70 million deaf people worldwide (WFD); most tools lock you into a fixed vocabulary and English.
+2. (40 s) Start camera. Sign Hello, I, Water, Please. Watch the ring fill, the words chip in, then the AI turns them into a sentence and speaks it.
+3. (40 s) **Teach** a brand-new sign live (3-2-1, rotate) and use it immediately: the few-shot moment.
+4. (30 s) Tap **Listen**, have a teammate ask a question: live captions plus 3 smart replies; tap one.
+5. (20 s) Switch to **Urdu**; speak a sentence. Hit **SOS**.
+6. (20 s) Privacy (video never leaves the device), the Groq latency, roadmap.
+
+## Privacy
+- **Only text is shared** (sentences, words, captions, replies). Video, audio and hand landmarks never leave the phone; hand tracking runs on-device. Speech recognition uses the browser's service (or Groq Whisper when the browser has none: audio is sent for transcription only and not stored by DactyloVox).
+- Rooms and every message in them are deleted **after 12 hours** (on each new room, plus a daily cron) or immediately with **Delete this conversation now**. Member tokens are stored only as SHA-256 hashes. The 6-character room code alone cannot post or read; every call needs the member token issued when joining.
+- No accounts, no analytics. Interim captions are kept in a single row per person that is overwritten, never in the message history.
+
+## Honest limits and roadmap
+- **About 1 second latency** because Neon is polled, not pushed (1 s while a tab is visible, 3 s after 30 s of silence, paused when hidden). Live captions are throttled to about 2 updates per second.
+- Text is stored for up to 12 hours (and visible to the project's database owner). Do not use for confidential conversations. The rate limits are per warm serverless instance (best effort).
+- A phone that is locked or in the background stops polling, so the other person sees it as away and messages arrive when it returns.
+- "Seen" means the message was shown while the screen was visible, not that it was read.
+- Signs are static hand shapes of one hand, not a full sign language. The new interface has been tested with automated tests only; it needs usability testing with Deaf users (use the feedback link) before real-world reliance, and the Urdu strings need a native review.
+- Hearing-side tones and speech depend on the browser: iOS needs a tap first, which the Start / mic buttons provide.
+Static hand shapes only (no motion signs yet), one hand, and not a full sign language. Next: sequence model (LSTM/transformer over landmark frames) for dynamic signs, a Pakistan Sign Language dataset with the deaf community, two hands, a mobile PWA, and a user study with interpreters.

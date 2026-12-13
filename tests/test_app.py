@@ -1,0 +1,89 @@
+import json, os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+os.environ.pop("GROQ_API_KEY", None)
+os.environ.pop("VERCEL", None)
+from fastapi.testclient import TestClient
+import app as appmod
+from backend import llm
+from tools import synth
+
+c = TestClient(appmod.app)
+
+
+def test_static_and_health():
+    assert "DactyloVox" in c.get("/").text
+    assert c.get("/core.mjs").status_code == 200
+    h = c.get("/api/health").json()
+    assert h["ok"] and h["llm"] is False
+
+
+def test_fallbacks_without_key():
+    assert c.post("/api/polish", json={"words": ["I", "Tired"]}).json() == {"sentence": "I am tired.", "engine": "rules"}
+    ur = c.post("/api/polish", json={"words": ["Water", "Please"], "lang": "ur"}).json()["sentence"]
+    assert "پانی" in ur
+    assert len(c.post("/api/suggest", json={"heard": "Do you need water?"}).json()["replies"]) == 3
+    assert c.post("/api/assistant", json={"message": "help"}).json()["engine"] == "rules"
+    assert c.post("/api/translate", json={"text": "hi"}).json()["engine"] == "none"
+    assert c.post("/api/transcribe", content=b"abc").status_code == 503
+
+
+def test_groq_paths_mocked(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "x")
+    monkeypatch.setattr(llm, "chat", lambda *a, **k: '{"replies": ["Yes, please.", "No, thanks.", "Maybe later."]}' if k.get("json_mode") else '"I would like some water, please."\nextra')
+    assert c.post("/api/polish", json={"words": ["Water", "Please"], "context": "Need anything?"}).json() == {"sentence": "I would like some water, please.", "engine": "groq"}
+    s = c.post("/api/suggest", json={"heard": "Need anything?"}).json()
+    assert s["engine"] == "groq" and s["replies"][0] == "Yes, please."
+
+
+def test_chat_retries_models(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "x")
+    calls = []
+
+    class R:
+        def __init__(s, code, txt=""): s.status_code, s.t = code, txt
+        def raise_for_status(s):
+            if s.status_code >= 400: raise RuntimeError("bad")
+        def json(s): return {"choices": [{"message": {"content": s.t}}]}
+
+    def post(url, json=None, **k):
+        calls.append(json["model"])
+        return R(404) if json["model"] == llm.fast_model() else R(200, "ok!")
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    assert llm.chat([{"role": "user", "content": "x"}]) == "ok!"
+    assert calls[0] == llm.fast_model() and calls[-1] == llm.smart_model()
+
+
+def test_validation_and_rate_limit(monkeypatch):
+    assert c.post("/api/polish", json={"words": ["a"] * 30}).status_code == 422
+    monkeypatch.setattr(appmod, "LIMIT", 3); appmod._hits.clear()
+    codes = [c.post("/api/suggest", json={"heard": "hi"}).status_code for _ in range(5)]
+    assert codes[:3] == [200] * 3 and codes[-1] == 429
+    appmod._hits.clear()
+
+
+def test_seed_model_quality():
+    out = synth.evaluate(n=40, quiet=True)
+    assert out["heldout"][0] >= 0.95 and out["noise"][0.03] >= 0.95
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_python_feature_parity():
+    """app.js core.mjs feat()/knn() must agree with the Python used to train/evaluate the seed."""
+    rng = np.random.default_rng(3)
+    tmp = Path(tempfile.mkdtemp()); shutil.copy(ROOT / "public" / "core.mjs", tmp / "core.mjs")
+    P = synth.sample(synth.GESTURES["Peace"], rng)
+    (tmp / "t.mjs").write_text(
+        "import {feat,knn} from './core.mjs';import fs from 'fs';"
+        f"const P={json.dumps(P.tolist())}.map(([x,y,z])=>({{x,y,z}}));"
+        f"const S=JSON.parse(fs.readFileSync({json.dumps(str(ROOT / 'public' / 'seed.json'))}));"
+        "console.log(JSON.stringify({f:feat(P,1),k:knn(feat(P,1),S).l}));")
+    out = json.loads(subprocess.check_output(["node", str(tmp / "t.mjs")]))
+    assert np.allclose(out["f"], synth.feat(P), atol=1e-9)
+    F, L = synth.load_seed()
+    assert out["k"] == synth.knn(synth.feat(P), F, L)

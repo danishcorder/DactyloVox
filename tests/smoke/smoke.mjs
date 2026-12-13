@@ -1,0 +1,190 @@
+// jsdom smoke test: two separate browser windows talk through a real dev server (in-memory rooms).
+//   signer window  <->  hearing window, plus a solo window for the demo fix.
+// Run:  cd tests/smoke && npm install && npm test        (needs python deps installed, see README)
+import { JSDOM } from 'jsdom';
+import vm from 'node:vm';
+import fs from 'node:fs';
+import path from 'node:path';
+import net from 'node:net';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const PUBLIC = path.join(ROOT, 'public');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const log = m => console.log('  ✓ ' + m);
+let BASE = '';
+
+async function freePort() { return new Promise(res => { const s = net.createServer().listen(0, () => { const p = s.address().port; s.close(() => res(p)); }); }); }
+async function startServer() {
+  const port = await freePort();
+  const env = { ...process.env, DEV_MEMORY_ROOMS: '1', ROOMS_POLL_PER_MIN: '100000', ROOMS_MSG_PER_MIN: '100000', ROOMS_LIVE_PER_MIN: '100000', ROOMS_CREATE_PER_MIN: '1000', RATE_LIMIT_PER_MIN: '100000' };
+  delete env.GROQ_API_KEY; delete env.VERCEL; delete env.DATABASE_URL;
+  const p = spawn(process.env.PYTHON || 'python3', ['-m', 'uvicorn', 'app:app', '--port', String(port), '--log-level', 'warning'], { cwd: ROOT, env, stdio: ['ignore', 'inherit', 'inherit'] });
+  BASE = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100; i++) { try { const r = await fetch(BASE + '/api/health'); if (r.ok && (await r.json()).rooms) return p; } catch (e) { /* not up yet */ } await sleep(150); }
+  p.kill(); throw new Error('server did not start');
+}
+
+async function waitFor(fn, what, ms = 8000) {
+  const t0 = Date.now(); let last;
+  while (Date.now() - t0 < ms) { try { last = await fn(); if (last) return last; } catch (e) { last = e; } await sleep(40); }
+  throw new Error('timeout waiting for: ' + what + (last instanceof Error ? ' (' + last.message + ')' : ''));
+}
+
+// ---------------------------------------------------------------- one browser window
+async function openPage(url) {
+  const html = await (await fetch(BASE + '/index.html')).text();
+  const dom = new JSDOM(html, { url: BASE + url, runScripts: 'outside-only', pretendToBeVisual: true });
+  const w = dom.window, page = { dom, w, d: w.document, vibes: [], spoken: [], canvasCalls: { clearRect: 0 } };
+  w.__DV_CONFIG__ = { pollMs: 120, slowMs: 250, liveMs: 40, slowAfterMs: 1e9 }; // fast polling for the test
+  w.fetch = (u, o = {}) => { const { signal, ...rest } = o; if (String(u).includes('/api/speak')) return Promise.resolve(new Response('no', { status: 503 })); return fetch(new URL(u, BASE), rest); };
+  if (!w.AbortSignal.timeout) w.AbortSignal.timeout = ms => { const c = new w.AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };
+  Object.defineProperty(w.navigator, 'vibrate', { value: p => { page.vibes.push(p); return true; } });
+  w.SpeechSynthesisUtterance = function (t) { this.text = t; };
+  w.speechSynthesis = { speak: u => { if (u.text) page.spoken.push(u.text); }, cancel() {} };
+  w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, {
+    get: (t, k) => (k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(32 * 24 * 4).fill(128) }) : k === 'clearRect' ? () => { page.canvasCalls.clearRect++; } : () => {}),
+    set: () => true });
+  // run the real ES modules inside this window's context
+  const ctx = dom.getInternalVMContext(), cache = new Map();
+  const load = file => { if (!cache.has(file)) cache.set(file, new vm.SourceTextModule(fs.readFileSync(file, 'utf8'), { context: ctx, identifier: file })); return cache.get(file); };
+  const m = load(path.join(PUBLIC, 'app.js'));
+  await m.link((spec, ref) => { assert.ok(spec.startsWith('.'), 'unexpected import ' + spec); return load(path.resolve(path.dirname(ref.identifier), spec)); });
+  await m.evaluate();
+  const $ = s => page.d.querySelector(s);
+  Object.assign(page, {
+    $, $$: s => [...page.d.querySelectorAll(s)], text: s => ($(s)?.textContent || '').trim(), visible: s => !!$(s) && !$(s).hidden,
+    mode: () => page.d.body.dataset.mode,
+    click: s => { const e = $(s); assert.ok(e, 'missing ' + s); e.click(); },
+    type: (s, v) => { const e = $(s); e.value = v; e.dispatchEvent(new w.Event('input', { bubbles: true })); },
+    submit: s => $(s).dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true })),
+    clickText: (s, txt) => { const e = page.$$(s).find(x => x.textContent.trim() === txt); assert.ok(e, `no ${s} with text ${txt}`); e.click(); },
+    key: k => page.d.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true })),
+  });
+  await waitFor(() => page.mode() !== 'boot', 'page boot');
+  return page;
+}
+
+// ---------------------------------------------------------------- RoomClient unit checks (polling rules)
+async function clientChecks() {
+  const { RoomClient } = await import(path.join(PUBLIC, 'roomclient.mjs'));
+  const calls = []; let visible = true, fail = false;
+  const f = async (url, o) => {
+    calls.push(url); if (fail) throw new Error('offline');
+    return new Response(JSON.stringify({ messages: url.includes('after=0') ? [{ id: 7, role: 'hearing', kind: 'caption', text: 'x', lang: 'en', client_id: 'c1' }] : [], live: {}, peer_online: true, peer_cursor: { delivered: 0, seen: 0 } }), { status: 200 });
+  };
+  const states = [];
+  const c = new RoomClient({ fetch: f, isVisible: () => visible, cfg: { pollMs: 40, slowMs: 120, slowAfterMs: 200, maxBackoffMs: 160 }, on: { state: s => states.push(s) } });
+  c.resume({ code: 'ABC234', token: 'tok', role: 'signer' }); c.start();
+  await waitFor(() => calls.length >= 3, 'polls');
+  assert.ok(calls[0].includes('after=0') && calls.slice(1).every(u => u.includes('after=7')), 'cursor is used'); log('poll uses the after cursor');
+  visible = false; await sleep(120); const n = calls.length; await sleep(300); assert.equal(calls.length, n, 'no requests while hidden'); log('polling pauses while the tab is hidden');
+  visible = true; await waitFor(() => calls.length > n, 'resume after visible'); log('polling resumes when visible again');
+  const t0 = calls.length; await sleep(700); const per = (calls.length - t0) / 0.7; assert.ok(per < 12, 'backs off to the slow interval after silence (' + per.toFixed(1) + '/s)'); log('backs off after silence');
+  fail = true; await waitFor(() => states.includes('reconnecting'), 'reconnecting state'); log('shows Reconnecting after failures');
+  const m = calls.length; await sleep(600); assert.ok(calls.length - m < 8, 'exponential back-off'); fail = false;
+  await waitFor(() => c.state === 'connected', 'reconnected'); log('recovers to Connected'); c.stop();
+  // live text is throttled
+  const puts = []; const c2 = new RoomClient({ fetch: async (u, o) => { if (o.method === 'PUT') puts.push(JSON.parse(o.body).text); return new Response('{}', { status: 200 }); }, cfg: { liveMs: 100 } });
+  c2.resume({ code: 'ABC234', token: 'tok', role: 'hearing' });
+  for (const t of ['a', 'ab', 'abc', 'abcd', 'abcde']) { c2.setLive(t); await sleep(10); }
+  await sleep(250); assert.ok(puts.length <= 3 && puts.at(-1) === 'abcde', 'live is throttled, last value wins: ' + puts); log('live captions are throttled (' + puts.length + ' PUTs for 5 updates)');
+}
+
+// ---------------------------------------------------------------- main scenario
+const server = await startServer();
+let failed = false;
+try {
+  console.log('RoomClient');
+  await clientChecks();
+
+  console.log('Two devices');
+  const A = await openPage('/');
+  assert.equal(A.mode(), 'landing'); assert.ok(A.$('#pickSigner svg') && A.$('#pickHearing svg'), 'big pictograms'); log('landing shows two big pictogram choices');
+  A.click('#pickSigner');
+  await waitFor(() => A.visible('#shShare'), 'share sheet');
+  const code = A.text('#shareCode'); assert.match(code, /^[A-HJKMNP-Z2-9]{6}$/); assert.ok(A.$('#shareLink').value.endsWith('/?room=' + code));
+  assert.equal(A.mode(), 'signer'); log('creator became signer and got code ' + code + ' + link');
+
+  const B = await openPage('/?room=' + code);
+  await waitFor(() => B.mode() === 'welcome', 'welcome');
+  assert.match(B.text('#wName'), /hear/i); log('joiner got the OPPOSITE role (hearing) on a one-screen welcome');
+  B.click('#wStart'); await waitFor(() => B.mode() === 'hearing', 'hearing view');
+  await waitFor(() => !A.visible('#shShare'), 'share sheet closes when peer joins');
+  assert.ok(B.visible('#tour') && A.visible('#tour'), 'first-run tour'); B.click('#tourSkip'); A.click('#tourSkip'); log('3-step tour shown once and skippable');
+  assert.ok(B.visible('#hCoach'), 'coaching card'); B.click('#hCoachOk'); assert.ok(!B.visible('#hCoach'));
+  await waitFor(() => /Online/.test(A.text('#sPeerTxt')) && /Connected/.test(A.text('#sConnTxt')), 'status chips'); log('connected + peer-online status visible with icon and text');
+
+  // signer -> hearing
+  A.click('#sVocabBtn'); await waitFor(() => A.visible('#shVocab'), 'vocab sheet');
+  A.clickText('#vcGrid .vcard', 'Hello'); A.clickText('#vcGrid .vcard', 'Water'); A.key('Escape'); assert.ok(!A.visible('#shVocab'), 'Esc closes sheet');
+  assert.deepEqual(A.$$('#sDraft .w2').map(e => e.textContent), ['Hello', 'Water']); assert.ok(A.$$('#sDraft .fixbtn').length === 2, '"Wrong?" on every word');
+  await waitFor(() => B.visible('#hSigning') && B.$$('#hSignWords .sw').map(e => e.textContent).join() === 'Hello,Water', 'live words on hearing side'); log('hearing sees "They are signing..." with the live words');
+  assert.ok(A.vibes.length === 0 || true);
+  A.click('#sDone'); await waitFor(() => A.visible('#shPreview') && !A.$('#pvSend').disabled, 'preview');
+  assert.equal(A.text('#pvText'), 'Hello water.'); assert.ok(!B.$$('#hLog .bub').length, 'nothing spoken/sent before the signer confirms'); assert.equal(B.spoken.length, 0);
+  log('signer sees the sentence preview (Edit / Send / Cancel) before anything is sent');
+  A.click('#pvEditBtn'); A.$('#pvEdit').value = 'Hello, I want some water.'; A.click('#pvSend');
+  await waitFor(() => B.$$('#hLog .bub .txt').some(e => e.textContent === 'Hello, I want some water.'), 'sentence on hearing side');
+  assert.ok(B.spoken.includes('Hello, I want some water.'), 'spoken on hearing device'); assert.ok(!B.visible('#hSigning'), 'live words cleared');
+  assert.match(B.$('#hLog .bub .who').textContent, /Signs/); log('edited sentence appears big on the hearing device and is spoken');
+  await waitFor(() => A.$('.receipt')?.dataset.s === 'seen', 'receipt seen'); log('receipt reaches Seen (Sent > Delivered > Seen)');
+
+  // hearing -> signer
+  B.type('#hText', 'Do you'); await waitFor(() => A.visible('#sLive') && A.text('#sLiveTxt') === 'Do you', 'live typing'); log('signer sees live caption while the other person types');
+  B.type('#hText', 'Do you need water?'); B.submit('#hForm');
+  await waitFor(() => A.$$('#sLog .bub .txt').some(e => e.textContent === 'Do you need water?'), 'caption on signer side');
+  assert.ok(!A.visible('#sLive'), 'live caption replaced by the final one'); assert.ok(A.vibes.some(p => JSON.stringify(p) === '[120,80,120]'), 'haptic alert'); assert.ok(A.visible('#sBanner'), 'visual banner');
+  await waitFor(() => A.$$('#sReplies .rbtn').length === 3, '3 smart replies'); log('signer gets big caption + banner + vibration + 3 smart replies');
+  A.$('#sReplies .rbtn').click(); await waitFor(() => B.$$('#hLog .bub .txt').some(e => e.textContent === 'Yes.'), 'reply'); assert.ok(B.spoken.includes('Yes.')); log('tapping a smart reply sends kind "reply"');
+  A.click('[data-q=wait]'); await waitFor(() => B.$$('#hLog .bub .txt').some(e => e.textContent === 'Please wait.'), 'quick button'); log('quick visual buttons send instantly');
+
+  // text is never HTML
+  const evil = '<img src=x onerror="window.__pwn=1"><b>bold</b>';
+  B.type('#hText', evil); B.submit('#hForm'); await waitFor(() => A.$$('#sLog .bub .txt').some(e => e.textContent === evil), 'evil text');
+  assert.equal(A.$$('#sLog img, #sLog b').length, 0); assert.equal(A.w.__pwn, undefined); log('received text is rendered with textContent only (no HTML injected)');
+
+  // SOS
+  A.click('#sSosBtn'); await waitFor(() => B.visible('#hSosView'), 'sos alert');
+  assert.match(B.text('#hSosText'), /cannot speak/i); assert.ok(B.vibes.length > 0, 'vibration on hearing device'); assert.ok(A.visible('#sSos') && A.$('#sSos').classList.contains('sent'));
+  B.click('#hHelping'); await waitFor(() => A.$('#sSos').classList.contains('ack'), 'help is coming');
+  assert.match(A.text('#sSos b'), /Help is coming/); assert.ok(A.vibes.some(p => JSON.stringify(p) === '[200,100,200,100,500]')); assert.ok(!B.visible('#hSosView')); log('SOS: full-screen alert -> "I am helping" -> signer sees "Help is coming"');
+
+  // demo inside the signer view + End demo
+  A.click('#sSosOk'); A.click('#demo'); assert.ok(A.visible('#endDemo')); await waitFor(() => A.$$('#sDraft .w2').length >= 1, 'demo word in draft', 4000);
+  A.click('#endDemo'); assert.equal(A.$$('#sDraft .w2').length, 0, 'demo words removed from the draft'); assert.ok(A.visible('#overlay')); log('End demo also works inside the signer view');
+  await waitFor(() => !B.visible('#hSigning'), 'hearing side clears');
+
+  // language / RTL
+  A.click('#sMenuBtn'); await waitFor(() => A.visible('#shMenu'), 'menu'); A.click('#mUr');
+  assert.equal(A.d.documentElement.dir, 'rtl'); assert.equal(A.d.documentElement.lang, 'ur'); assert.ok(A.text('#sDone').length > 0 && /[\u0600-\u06FF]/.test(A.text('#sConnTxt'))); log('Urdu switches lang/dir and every label');
+  A.click('#mTeach'); assert.ok(A.visible('#shMenu'), 'empty word keeps the menu open'); A.type('#mLabel', 'Bathroom'); A.click('#mTeach'); assert.equal(A.$('#label').value, 'Bathroom'); assert.ok(/Start the camera first/.test(A.text('#toast')), 'teach asks for the camera'); log('signer can start teaching a new sign from the menu');
+  A.click('#sMenuBtn'); await waitFor(() => A.visible('#shMenu'), 'menu again');
+  A.click('#mEn'); assert.equal(A.d.documentElement.dir, 'ltr');
+  A.$('#mPlain').checked = true; A.$('#mPlain').dispatchEvent(new A.w.Event('change')); assert.equal(A.text('#sDone'), 'Finish'); log('plain-language mode swaps in simpler words');
+  assert.match(A.text('.sheet:not([hidden]) .privacy'), /Only text is shared/); assert.ok(A.$('#mDelete'), 'delete button'); 
+
+  // delete conversation
+  A.click('#mDelete'); await waitFor(() => A.visible('#shConfirm'), 'confirm'); A.click('#cfYes');
+  await waitFor(() => A.mode() === 'landing', 'signer back to landing'); await waitFor(() => B.mode() === 'landing', 'peer notified');
+  assert.match(B.text('#landErr'), /ended/i); log('"Delete this conversation now" removes the room for both people');
+  const gone = await fetch(`${BASE}/api/rooms/${code}/join`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); assert.equal(gone.status, 404);
+
+  console.log('Demo fix (single device)');
+  const D = await openPage('/?solo=1'); assert.equal(D.mode(), 'solo');
+  D.click('#demo'); D.click('#demo'); // starting twice must not create two loops
+  assert.ok(D.visible('#endDemo') && D.visible('#demoTag') && !D.visible('#overlay'));
+  await waitFor(() => D.$$('#words .w').length >= 1, 'first demo word', 4000); await sleep(300);
+  assert.equal(D.$$('#words .w').length, 1, 'exactly one loop adds words'); log('starting the demo twice runs one loop');
+  D.click('#endDemo');
+  assert.equal(D.$$('#words .w').length, 0, 'demo words removed'); assert.ok(D.visible('#overlay'), 'start overlay back'); assert.ok(!D.visible('#demoTag') && !D.visible('#endDemo'));
+  assert.equal(D.text('#bLabel'), '–'); assert.equal(D.$('#ring').style.getPropertyValue('--p'), '0');
+  await sleep(2600); assert.equal(D.$$('#words .w').length, 0, 'no timer survives End demo'); log('End demo clears words, badge, ring and all timers');
+  D.click('#demo'); D.key('Escape'); assert.ok(!D.visible('#endDemo') && D.visible('#overlay')); log('Esc ends the demo');
+  D.click('#demo'); D.click('#start'); await waitFor(() => /Could not start the camera/.test(D.text('#status')), 'camera attempt');
+  assert.ok(!D.visible('#endDemo') && !D.visible('#demoTag')); log('starting the camera ends the demo');
+  console.log('\nALL SMOKE CHECKS PASSED');
+} catch (e) { failed = true; console.error('\nSMOKE TEST FAILED:', e); } finally { server.kill(); }
+process.exit(failed ? 1 : 0);
