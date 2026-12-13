@@ -8,12 +8,13 @@ A Deaf (signing) person and a hearing person talk through **their own phones**, 
 - **Hearing screen (no camera):** huge microphone button, a text box, "I heard: ..." with Edit before sending, "They are signing..." with the live words, incoming sentences shown big and spoken (English/Urdu), a one-time coaching card, text-size slider.
 - **Shared safety:** SOS goes full-screen on the other phone with vibration and a loud tone until they tap "I am helping", then the signer sees "Help is coming". Sent / Delivered / Seen receipts.
 - **Join in two taps:** the creator shows a QR code / link (`/?room=ABC123`); the joiner automatically gets the opposite role.
-- If `DATABASE_URL` is missing or the database is down, the room UI is hidden and the single-device app works exactly as before.
+- If `DATABASE_URL` is missing or the database is down, the room UI is hidden and the single-device app remains available.
 
 ## What makes it different
 - **Few-shot learning:** teach any sign in ~10 seconds (3-2-1 countdown, 30 samples). Personal signs, regional variants and limited motor control all work. Signs live in the user's own browser; export/import to share.
 - **Groq-fast AI sentence builder:** `Water, Please` becomes "Could I have some water, please?", and it replies in context to what the other person just said.
 - **Two-way conversation:** live captions (browser speech recognition, with Groq Whisper fallback), plus 3 AI-suggested one-tap replies.
+- **First-use guide:** new single-device users land on a step-by-step guide, with Call, Teach, Learn and AI Coach tabs plus a persistent AI shortcut.
 - **Urdu + English** speech and text, neural voices with automatic browser-voice fallback.
 - **SOS button:** one tap speaks an emergency message and flashes the screen.
 - **Practice mode:** gamified sign trainer (score, streak). **AI Coach:** what to teach first, practice plans.
@@ -74,7 +75,7 @@ Notes: Vercel serves `public/` from its CDN and runs `app.py` (FastAPI) as the A
 - Original: API fallbacks, mocked Groq paths, model-fallback retry, rate limiting, validation, seed-model accuracy, JS/Python feature parity.
 - **Rooms** (`tests/test_rooms.py`, in-memory fake repo): role assignment both ways, room full, token required (room code alone cannot post or read), role taken from the token not the body, idempotent `client_id`, poll cursor, receipts, live captions, validation, expiry + cleanup + cron secret, separate rate-limit buckets, DB-down behaviour, pooler-safe connection settings, and that text is never rendered as HTML.
 - **Real Postgres (optional):** `TEST_DATABASE_URL=postgresql://... pytest tests/test_rooms.py` runs the very same tests against `PgRepo` (use a Neon branch; it cleans up the rooms it creates).
-- **jsdom smoke test** (`cd tests/smoke && npm install && npm test`, also run by pytest when installed): boots a dev server and drives a signer window, a hearing window and a solo window: create room, join, signer message appears on the hearing side (and is spoken), hearing caption appears on the signer side, SOS flow, receipts, Urdu/RTL, delete conversation, and the End demo button (twice-start, Esc, camera start).
+- **jsdom smoke test** (`cd tests/smoke && npm install && npm test`, also run by pytest when installed): boots a dev server and drives a signer window, a hearing window and a solo window: create room, join, signer message appears on the hearing side (and is spoken), hearing caption appears on the signer side, SOS flow, receipts, Urdu/RTL, delete conversation, first-use guide and AI shortcut, and the End demo button (twice-start, Esc, camera start).
 
 ## Pre-trained starter model
 `public/seed.json` holds 840 synthetic samples (14 signs x 60): Hello, Yes, Good, I, Peace, Please, I love you, Water, Help, No, Thank you, Call me, Doctor, Food. They come from a parametric 21-point hand model (finger curl, splay, thumb pose, roll/tilt, mirroring, noise).

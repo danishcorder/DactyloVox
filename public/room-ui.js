@@ -15,7 +15,7 @@ const HINTS = { nohand: ['hand', 'hint_nohand'], ok: ['check', 'hint_ok'], close
 const VIB = { msg: [120, 80, 120], peer: [80], lost: [400], back: [80], ack: [200, 100, 200, 100, 500], sos: [300, 150, 300] };
 
 export async function initRooms(B, health = {}) {
-  const { $, $$, st, api, speak, startListening, labels, template, toast, hooks, tidy, stopDemo, drawHand, fitPts, video } = B;
+  const { $, $$, st, api, speak, startListening, labels, template, toast, hooks, tidy, stopDemo, drawHand, fitPts, video, switchTab } = B;
   const S = {
     lang: ls.get(LSK.lang) || (/^ur/i.test(navigator.language || '') ? 'ur' : 'en'), plain: ls.get(LSK.plain) === '1',
     speakOn: ls.get(LSK.speak) !== '0', mode: 'solo', role: null, client: null, entries: new Map(), sheet: null,
@@ -71,7 +71,8 @@ export async function initRooms(B, health = {}) {
       hooks.word = onSignWord; hooks.unword = unSignWord; hooks.frame = onFrame; hooks.badge = onBadge;
     } else { hooks.word = hooks.unword = hooks.frame = hooks.badge = null; }
     hooks.sheetOpen = () => !!S.sheet;
-    st.tab = 'converse';
+    if (mode === 'solo') switchTab(st.tab);
+    else if (mode === 'signer' || mode === 'hearing') st.tab = 'converse';
     if (mode !== 'solo') applyI18n();
   }
 

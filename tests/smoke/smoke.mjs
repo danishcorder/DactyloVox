@@ -174,6 +174,11 @@ try {
 
   console.log('Demo fix (single device)');
   const D = await openPage('/?solo=1'); assert.equal(D.mode(), 'solo');
+  assert.ok(D.visible('#tab-guide') && D.$('#guideTab').getAttribute('aria-selected') === 'true', 'first visit opens the guide');
+  D.click('#assistantFab'); assert.ok(D.visible('#tab-coach') && D.d.activeElement === D.$('#msg'), 'assistant button opens and focuses the coach');
+  D.click('#guideTab'); D.click('#guideCall'); assert.ok(D.visible('#tab-converse') && D.w.localStorage.getItem('dactylovox.guide.seen.v1') === '1', 'guide call action opens Call and remembers onboarding');
+  D.click('#guideTab'); D.click('#guideDemo'); assert.ok(D.visible('#endDemo'), 'guide demo action starts the demo');
+  D.click('#endDemo'); D.click('#guideTab');
   D.click('#demo'); D.click('#demo'); // starting twice must not create two loops
   assert.ok(D.visible('#endDemo') && D.visible('#demoTag') && !D.visible('#overlay'));
   await waitFor(() => D.$$('#words .w').length >= 1, 'first demo word', 4000); await sleep(300);

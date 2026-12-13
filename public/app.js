@@ -2,8 +2,8 @@ import {feat,knn,rules,medoid,fitPts,drawHand} from "./core.mjs";
 import {initRooms} from "./room-ui.js";
 const MP="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-const LS='dactylovox.mine.v1',HOLD=12,REC_N=30;
-const st={tab:'converse',seed:[],user:[],AR:4/3,hl:null,demo:null,words:[],heard:'',busy:false,idle:null,
+const LS='dactylovox.mine.v1',GUIDE_SEEN='dactylovox.guide.seen.v1',HOLD=12,REC_N=30;
+const st={tab:'guide',seed:[],user:[],AR:4/3,hl:null,demo:null,words:[],heard:'',busy:false,idle:null,
   cur:null,hold:0,lastEmit:null,gone:0,rec:{n:0,buf:[],label:'',cd:0},listening:false,hist:[],
   prac:{target:null,score:0,streak:0,best:0},tpl:{}};
 const all=()=>st.seed.concat(st.user), lang=()=>$('#lang').value;
@@ -278,17 +278,26 @@ $$('.qb').forEach(b=>b.onclick=()=>{switchTab('coach');ask(b.textContent)});
 
 // ---------- tabs / misc ----------
 function switchTab(t){
-  st.tab=t;$$('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
+  st.tab=t;
+  if(t!=='guide'){try{localStorage.setItem(GUIDE_SEEN,'1')}catch(e){}}
+  $$('.tabs button').forEach(b=>{
+    const active=b.dataset.tab===t;
+    b.classList.toggle('on',active);b.setAttribute('aria-selected',String(active));
+  });
   $$('.pane').forEach(p=>p.hidden=p.id!=='tab-'+t);
   if(t==='practice'&&!st.prac.target)nextTarget();
 }
 $$('.tabs button').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));
+$('#guideCall').onclick=()=>switchTab('converse');
+$('#guideDemo').onclick=()=>{switchTab('converse');startDemo()};
+$('#assistantFab').onclick=()=>{switchTab('coach');$('#msg').focus()};
 $('#bigText').onclick=()=>document.documentElement.classList.toggle('big');
 $('#lang').onchange=()=>{if(st.listening){toggleListen();toggleListen()}};
 
 // ---------- boot ----------
 (async()=>{
   try{st.user=JSON.parse(localStorage.getItem(LS)||'[]')}catch(e){}
+  try{if(localStorage.getItem(GUIDE_SEEN)==='1')switchTab('converse')}catch(e){}
   try{st.seed=await (await fetch('/seed.json')).json()}catch(e){toast('Could not load starter signs')}
   renderVocab();renderWords();
   let h={};
